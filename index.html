@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitor de Alagamentos — Questionário Salvo (Read‑only)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <style>
+    body{background:linear-gradient(135deg,#0b1220,#0f172a);color:#e2e8f0;margin:0;font-family:system-ui,Segoe UI,Roboto}
+    .glass{background:rgba(15,23,42,.6);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.06);border-radius:14px}
+    input,select,textarea,button{border-radius:8px;border:1px solid #334155;background:#0b1325;color:white;padding:8px}
+    button{cursor:pointer} button:hover{background:#22d3ee33;border-color:#22d3ee}
+    #map{height:60vh;border-radius:12px;margin-top:10px}
+    #toast{position:fixed;bottom:20px;right:20px;padding:10px 20px;border-radius:10px;background:#1e293b;color:#10b981;display:none}
+    .sev-pill{display:inline-block;padding:2px 10px;border-radius:999px;border:1px solid; font-weight:600}
+    .sev-baixo{color:#10b981;border-color:#10b981}
+    .sev-medio{color:#f59e0b;border-color:#f59e0b}
+    .sev-alto{color:#ef4444;border-color:#ef4444}
+    .badge{border:1px solid rgba(255,255,255,.1); padding:2px 8px; border-radius:999px; font-size:12px;}
+    .results{position:absolute;z-index:5000;max-height:220px;overflow:auto;border:1px solid rgba(255,255,255,.1);background:rgba(15,23,42,.95);backdrop-filter:blur(10px);border-radius:12px}
+    .results button{display:block;width:100%;text-align:left;padding:8px;border:0;background:transparent}
+    .results button:hover{background:rgba(255,255,255,.06)}
+    .yn label{display:inline-flex;gap:.5rem;align-items:center;margin-right:1rem}
+    .yn input{accent-color:#22d3ee}
+    .yn.readonly{opacity:.7; pointer-events:none}
+    .yn-badge{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid #4b5563;font-size:12px;margin-right:6px}
+    .yn-yes{color:#10b981;border-color:#10b981}
+    .yn-no{color:#a1a1aa;border-color:#a1a1aa}
+  </style>
+</head>
+<body>
+  <header class="sticky top-0 z-20 glass">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <span class="text-cyan-300 font-semibold">Monitor de Alagamentos</span>
+      </div>
+      <nav class="flex flex-wrap gap-2">
+        <button id="btn-help" class="px-4 py-2 rounded-xl border border-white/10 hover:bg-white/5">Ajuda</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- App -->
+  <section id="app" class="max-w-6xl mx-auto px-4 py-8 space-y-6">
+    <div class="grid md:grid-cols-2 gap-6">
+      <div class="glass p-4">
+        <h3 class="text-lg font-semibold">Mapa de ocorrências</h3>
+
+        <!-- Search bar -->
+        <div class="relative mb-2">
+          <div class="flex gap-2 items-center">
+            <input id="search-input" type="search" class="flex-1" placeholder="Digite um endereço, rua, bairro...">
+            <button id="search-btn" title="Buscar">Buscar</button>
+          </div>
+          <div id="search-results" class="results hidden w-full mt-1"></div>
+        </div>
+
+        <div id="map"></div>
+        <div class="flex flex-wrap gap-2 mt-3 items-center">
+          <button id="btn-add-sample">Exemplo</button>
+          <button id="btn-clear" class="border border-rose-400/40 hover:bg-rose-500/20">Limpar tudo</button>
+          <span id="stats" class="ml-auto text-sm text-slate-300"></span>
+        </div>
+      </div>
+
+      <div class="glass p-4">
+        <h3 class="text-lg font-semibold">Registrar / Editar ocorrência</h3>
+        <form id="form">
+          <input type="hidden" id="report-id">
+          <div class="text-xs text-slate-400 mb-1">Dica: clique no mapa ou busque um endereço para preencher <b>Lat/Lng</b> e o <b>endereço</b> automaticamente.</div>
+          <div class="grid md:grid-cols-2 gap-2">
+            <input id="lat" type="number" step="any" placeholder="Latitude" required>
+            <input id="lng" type="number" step="any" placeholder="Longitude" required>
+          </div>
+          <div class="mt-2">
+            <label class="block text-xs text-slate-400 mb-1">Endereço (auto)</label>
+            <input id="address" type="text" placeholder="Clique no mapa, use GPS ou busque acima" readonly>
+            <div class="flex gap-2 mt-2">
+              <button type="button" id="btn-revgeo" title="Buscar endereço para a Lat/Lng digitada">Buscar endereço</button>
+              <small class="text-slate-400">Serviço: Nominatim/OSM</small>
+            </div>
+          </div>
+
+          <!-- YES/NO questions compute severity -->
+          <div class="mt-4">
+            <div class="font-semibold mb-1">Perguntas sobre a ocorrência</div>
+            <div id="yn-group" class="yn text-sm space-y-2">
+              <div><span>Chuva forte no momento?</span>
+                <label><input type="radio" name="q_chuva" value="sim"> Sim</label>
+                <label><input type="radio" name="q_chuva" value="nao" checked> Não</label>
+              </div>
+              <div><span>Rua intransitável para carros baixos?</span>
+                <label><input type="radio" name="q_transito" value="sim"> Sim</label>
+                <label><input type="radio" name="q_transito" value="nao" checked> Não</label>
+              </div>
+              <div><span>Água invadiu casas ou comércios?</span>
+                <label><input type="radio" name="q_invasao" value="sim"> Sim</label>
+                <label><input type="radio" name="q_invasao" value="nao" checked> Não</label>
+              </div>
+              <div><span>Pessoas ilhadas ou risco alto (socorro necessário)?</span>
+                <label><input type="radio" name="q_risco" value="sim"> Sim</label>
+                <label><input type="radio" name="q_risco" value="nao" checked> Não</label>
+              </div>
+            </div>
+            <div class="mt-2">Severidade estimada: <span id="sev-pill" class="sev-pill sev-baixo">BAIXO</span></div>
+            <div id="edit-lock-hint" class="text-xs text-amber-300 mt-1 hidden">As perguntas ficam travadas quando você edita uma ocorrência salva.</div>
+          </div>
+
+          <div class="mt-3"><input type="file" id="photo" accept="image/*"></div>
+          <textarea id="desc" class="w-full mt-2" rows="3" placeholder="Descrição do alagamento"></textarea>
+          <div class="flex flex-wrap gap-2 mt-2">
+            <button type="button" id="btn-gps">Usar GPS</button>
+            <button type="submit">Salvar</button>
+            <button type="button" id="btn-cancel" class="hidden">Cancelar edição</button>
+          </div>
+          <p id="msg" class="text-sm mt-2"></p>
+        </form>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button id="btn-export" class="px-3 py-2 text-sm rounded-xl border border-white/10 hover:bg-white/5">Exportar JSON</button>
+          <label class="px-3 py-2 text-sm rounded-xl border border-white/10 hover:bg-white/5 cursor-pointer">
+            Importar JSON <input id="import-file" type="file" accept="application/json" class="hidden">
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="glass p-4">
+      <h3 class="text-lg font-semibold mb-2">Ocorrências registradas</h3>
+      <ul id="lista" class="space-y-2"></ul>
+    </div>
+  </section>
+
+  <div id="toast"></div>
+
+  <!-- Help modal -->
+  <div id="help" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4">
+    <div class="glass max-w-xl w-full p-6">
+      <h3 class="text-xl font-semibold mb-2">Ajuda rápida</h3>
+      <ol class="list-decimal pl-6 space-y-1 text-slate-300">
+        <li>Busque um endereço ou clique no mapa para preencher Lat/Lng e endereço.</li>
+        <li>Responda as perguntas (Sim/Não); a severidade é calculada automaticamente.</li>
+        <li>Ao salvar, as respostas ficam <b>congeladas</b>. Você pode editar localização/descrição/foto depois.</li>
+        <li>Use <b>Editar</b>/<b>Excluir</b>, <b>Importar</b>/<b>Exportar</b> para gerenciar seus dados.</li>
+      </ol>
+      <div class="text-right mt-3"><button id="help-close" class="px-4 py-2 rounded-xl border border-white/10 hover:bg-white/5">Fechar</button></div>
+    </div>
+  </div>
+
+  <footer class="text-center text-slate-400 text-sm py-6">Versão estática — dados no seu navegador (localStorage). Internet necessária para o mapa e endereços (Nominatim/OSM).</footer>
+
+  <script>
+    const KEY='alagamentos:reports';
+    const el=id=>document.getElementById(id);
+    let map, markersLayer, pinMarker, searchMarker;
+
+    // Helpers
+    function showToast(msg,color='#10b981'){const t=el('toast');t.textContent=msg;t.style.display='block';t.style.color=color;setTimeout(()=>t.style.display='none',2500);}
+    function getData(){try{return JSON.parse(localStorage.getItem(KEY)||'[]')}catch{return []}}
+    function saveData(d){localStorage.setItem(KEY,JSON.stringify(d))}
+    function nextId(){const arr=getData(); return (arr.at(-1)?.id||0)+1}
+    function colorFor(s){return s==='alto'?'#ef4444':s==='medio'?'#f59e0b':'#10b981'}
+    function ynBadge(v){return `<span class="yn-badge ${v==='sim'?'yn-yes':'yn-no'}">${v==='sim'?'Sim':'Não'}</span>`}
+
+    // Reverse geocoding
+    async function reverseGeocode(lat,lng){
+      try{
+        const url = new URL('https://nominatim.openstreetmap.org/reverse');
+        url.searchParams.set('format','jsonv2');
+        url.searchParams.set('lat', lat);
+        url.searchParams.set('lon', lng);
+        url.searchParams.set('accept-language','pt-BR');
+        url.searchParams.set('zoom','18');
+        const r = await fetch(url.toString(), { headers: { 'Accept': 'application/json' } });
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        const j = await r.json();
+        return j.display_name || null;
+      }catch(e){ console.warn('reverseGeocode failed', e); return null; }
+    }
+
+    // Forward geocoding (search)
+    async function searchAddress(q){
+      try{
+        const url = new URL('https://nominatim.openstreetmap.org/search');
+        url.searchParams.set('format','jsonv2');
+        url.searchParams.set('q', q);
+        url.searchParams.set('addressdetails','1');
+        url.searchParams.set('limit','5');
+        url.searchParams.set('accept-language','pt-BR');
+        const r = await fetch(url.toString(), { headers: { 'Accept': 'application/json' } });
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        return await r.json();
+      }catch(e){ console.warn('searchAddress failed', e); return []; }
+    }
+
+    // Search UI
+    const searchInput = el('search-input');
+    const searchBtn = el('search-btn');
+    const resultsBox = el('search-results');
+    function showResults(items){
+      resultsBox.innerHTML='';
+      if(items.length===0){ resultsBox.classList.add('hidden'); return; }
+      items.forEach(item=>{
+        const b=document.createElement('button');
+        b.innerHTML = `<div class="text-sm">${item.display_name}</div><div class="text-xs text-slate-400">Lat: ${(+item.lat).toFixed(5)} • Lng: ${(+item.lon).toFixed(5)}</div>`;
+        b.addEventListener('click', ()=>{
+          resultsBox.classList.add('hidden');
+          goToPlace(item);
+        });
+        resultsBox.appendChild(b);
+      });
+      resultsBox.classList.remove('hidden');
+    }
+    async function doSearch(){
+      const q=searchInput.value.trim();
+      if(!q) return;
+      resultsBox.innerHTML='<div class="p-2 text-sm text-slate-300">Buscando...</div>';
+      resultsBox.classList.remove('hidden');
+      const items=await searchAddress(q);
+      showResults(items);
+    }
+    searchBtn.addEventListener('click', doSearch);
+    searchInput.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); doSearch(); } });
+    document.addEventListener('click', (e)=>{
+      if(!resultsBox.contains(e.target) && e.target!==searchInput && e.target!==searchBtn){
+        resultsBox.classList.add('hidden');
+      }
+    });
+
+    async function goToPlace(item){
+      const lat=+item.lat, lng=+item.lon;
+      map.setView([lat,lng], 16);
+      if(searchMarker) map.removeLayer(searchMarker);
+      searchMarker = L.marker([lat,lng]).addTo(map).bindPopup(item.display_name).openPopup();
+      // Preenche o formulário
+      el('lat').value = lat.toFixed(6);
+      el('lng').value = lng.toFixed(6);
+      el('address').value = item.display_name;
+      updateSeverityPill();
+    }
+
+    // Help modal
+    el('btn-help').addEventListener('click', ()=> el('help').classList.remove('hidden'));
+    el('help-close').addEventListener('click', ()=> el('help').classList.add('hidden'));
+
+    // Map init
+    function initMap(){
+      map=L.map('map').setView([-23.55,-46.63],11);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+      markersLayer=L.layerGroup().addTo(map);
+      map.on('click', async (e)=>{
+        const {lat, lng}=e.latlng;
+        el('lat').value=lat.toFixed(6);
+        el('lng').value=lng.toFixed(6);
+        el('address').value='Buscando endereço...';
+        const addr = await reverseGeocode(lat, lng);
+        el('address').value=addr || 'Endereço não encontrado';
+        if(pinMarker) map.removeLayer(pinMarker);
+        pinMarker=L.marker([lat,lng]).addTo(map).bindPopup(addr || 'Local selecionado').openPopup();
+        updateSeverityPill();
+      });
+      loadMarkers();
+    }
+
+    function loadMarkers(){
+      markersLayer.clearLayers();
+      const data=getData();
+      data.forEach(rep=>{
+        const m=L.circleMarker([rep.lat,rep.lng],{radius:8,color:colorFor(rep.severity)}).addTo(markersLayer);
+        const img=rep.photo_url?`<br><img src="${rep.photo_url}" width="180" style="border-radius:8px;">`:'';
+        const addr = rep.address ? `<div style="margin:4px 0 2px 0"><small>${rep.address}</small></div>` : '';
+        const qs = rep.q ? `<div style="margin-top:4px">
+            <small>Perguntas: Chuva ${rep.q.chuva? 'Sim':'Não'} • Trânsito ${rep.q.transito? 'Sim':'Não'} • Invasão ${rep.q.invasao? 'Sim':'Não'} • Risco ${rep.q.risco? 'Sim':'Não'}</small>
+          </div>` : '';
+        m.bindPopup(`<b>${rep.severity.toUpperCase()}</b>${addr}<div>${rep.desc??''}</div><small>${new Date(rep.created_at).toLocaleString()}</small>${img}${qs}`);
+      });
+      renderStats();
+      renderList();
+    }
+
+    function renderStats(){
+      const arr=getData();
+      const c={baixo:0,medio:0,alto:0};
+      arr.forEach(r=>c[r.severity]=(c[r.severity]||0)+1);
+      document.getElementById('stats').textContent = `Total: ${arr.length} • Baixo: ${c.baixo||0} • Médio: ${c.medio||0} • Alto: ${c.alto||0}`;
+    }
+
+    function renderList(){
+      const ul=document.getElementById('lista'); ul.innerHTML='';
+      const arr=getData().slice().reverse();
+      if(arr.length===0){ ul.innerHTML='<li class="text-slate-400">Nenhuma ocorrência ainda.</li>'; return; }
+      arr.forEach(rep=>{
+        const li=document.createElement('li'); li.className='glass p-3';
+        const sevClass = rep.severity==='alto'?'sev-alto':rep.severity==='medio'?'sev-medio':'sev-baixo';
+        const qRow = rep.q ? `
+          <div class="mt-2 hidden" id="qd-${rep.id}">
+            <div class="text-sm font-semibold mb-1">Questionário respondido</div>
+            <div class="text-sm">
+              <div>Chuva forte? ${ynBadge(rep.q.chuva?'sim':'nao')}</div>
+              <div>Rua intransitável? ${ynBadge(rep.q.transito?'sim':'nao')}</div>
+              <div>Água invadiu casas/comércios? ${ynBadge(rep.q.invasao?'sim':'nao')}</div>
+              <div>Pessoas ilhadas ou risco alto? ${ynBadge(rep.q.risco?'sim':'nao')}</div>
+            </div>
+          </div>` : '';
+        li.innerHTML=`
+          <div class="flex items-center gap-2 text-sm mb-1">
+            <span class="sev-pill ${sevClass}">${rep.severity.toUpperCase()}</span>
+            <span class="ml-auto text-slate-400">${new Date(rep.created_at).toLocaleString()}</span>
+          </div>
+          ${rep.address ? `<div class="text-slate-300 mb-1">${rep.address}</div>` : ''}
+          <div class="mb-2">${rep.desc ?? ''}</div>
+          ${rep.photo_url ? `<img src="${rep.photo_url}" class="rounded-lg border border-white/10 max-w-full md:max-w-xs mb-2">` : ''}
+          <div class="text-xs text-slate-400 mb-2">Lat: ${rep.lat.toFixed(5)} • Lng: ${rep.lng.toFixed(5)}</div>
+          <div class="flex gap-2">
+            <button class="px-3 py-1 text-sm rounded-xl border border-white/10 hover:bg-white/5" data-toggle="${rep.id}">Ver questionário</button>
+            <button class="px-3 py-1 text-sm rounded-xl border border-white/10 hover:bg-white/5" data-edit="${rep.id}">Editar</button>
+            <button class="px-3 py-1 text-sm rounded-xl border border-rose-400/40 hover:bg-rose-500/20" data-del="${rep.id}">Excluir</button>
+          </div>
+          ${qRow}
+        `;
+        ul.appendChild(li);
+      });
+      ul.querySelectorAll('[data-edit]').forEach(btn=>btn.addEventListener('click',()=>startEdit(+btn.dataset.edit)));
+      ul.querySelectorAll('[data-del]').forEach(btn=>btn.addEventListener('click',()=>delReport(+btn.dataset.del)));
+      ul.querySelectorAll('[data-toggle]').forEach(btn=>btn.addEventListener('click',()=>toggleQ(+btn.dataset.toggle, btn)));
+    }
+
+    function toggleQ(id, btn){
+      const div = document.getElementById('qd-'+id);
+      if(!div) return;
+      const hidden = div.classList.contains('hidden');
+      if(hidden){ div.classList.remove('hidden'); btn.textContent='Ocultar questionário'; }
+      else { div.classList.add('hidden'); btn.textContent='Ver questionário'; }
+    }
+
+    function startEdit(id){
+      const arr=getData(); const rep=arr.find(x=>x.id===id); if(!rep) return;
+      document.getElementById('report-id').value=id;
+      document.getElementById('lat').value=rep.lat; document.getElementById('lng').value=rep.lng;
+      document.getElementById('address').value=rep.address || '';
+      document.getElementById('desc').value=rep.desc||'';
+      document.getElementById('btn-cancel').classList.remove('hidden');
+      // lock questions
+      setQuestionsFromSeverity(rep.severity);
+      setQuestionsDisabled(true);
+      document.getElementById('edit-lock-hint').classList.remove('hidden');
+      updateSeverityPill();
+      showToast('Editando ocorrência #' + id + ' (perguntas bloqueadas)', '#f59e0b');
+      document.getElementById('app').scrollIntoView({behavior:'smooth', block:'start'});
+    }
+    function delReport(id){
+      if(!confirm('Excluir ocorrência #' + id + '?')) return;
+      const arr=getData().filter(x=>x.id!==id); saveData(arr); loadMarkers(); showToast('Excluído');
+    }
+
+    // Questions -> severity
+    function getRadio(name){ return (document.querySelector(`input[name="${name}"]:checked`)||{}).value; }
+    function computeSeverity(){
+      let score = 0;
+      if(getRadio('q_chuva')==='sim') score += 1;
+      if(getRadio('q_transito')==='sim') score += 2;
+      if(getRadio('q_invasao')==='sim') score += 2;
+      if(getRadio('q_risco')==='sim') score += 3;
+      if(score >= 4) return 'alto';
+      if(score >= 2) return 'medio';
+      return 'baixo';
+    }
+    function updateSeverityPill(){
+      const sev=computeSeverity();
+      const pill=document.getElementById('sev-pill');
+      pill.textContent = sev.toUpperCase();
+      pill.className = 'sev-pill ' + (sev==='alto'?'sev-alto':sev==='medio'?'sev-medio':'sev-baixo');
+    }
+    document.querySelectorAll('input[name="q_chuva"],input[name="q_transito"],input[name="q_invasao"],input[name="q_risco"]').forEach(i=>{
+      i.addEventListener('change', updateSeverityPill);
+    });
+    function setQuestionsFromSeverity(sev){
+      const map = { baixo: [0,0,0,0], medio: [1,1,0,0], alto: [1,1,1,1] };
+      const v = map[sev] || [0,0,0,0];
+      const names = ['q_chuva','q_transito','q_invasao','q_risco'];
+      names.forEach((n,idx)=>{
+        const yes = document.querySelector(`input[name="${n}"][value="sim"]`);
+        const no  = document.querySelector(`input[name="${n}"][value="nao"]`);
+        (v[idx] ? yes : no).checked = true;
+      });
+      updateSeverityPill();
+    }
+    function setQuestionsDisabled(disabled){
+      const group = document.getElementById('yn-group');
+      group.classList.toggle('readonly', disabled);
+      group.querySelectorAll('input[type="radio"]').forEach(r=>r.disabled = disabled);
+    }
+
+    // Form submit (create or update)
+    document.getElementById('form').addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const lat=parseFloat(document.getElementById('lat').value), lng=parseFloat(document.getElementById('lng').value);
+      if(Number.isNaN(lat)||Number.isNaN(lng)) return showToast('Lat/Lng inválidos', '#ef4444');
+      const desc=document.getElementById('desc').value.trim()||null;
+      const address=document.getElementById('address').value ? document.getElementById('address').value.trim() : null;
+      let photo_url=null; const f=document.getElementById('photo').files[0]; if(f) photo_url=await toDataURL(f);
+      let arr=getData(); const idField=document.getElementById('report-id').value;
+
+      if(idField){ // update — DO NOT change questions or severity
+        const id=+idField; const i=arr.findIndex(x=>x.id===id); if(i<0) return;
+        arr[i]={...arr[i], lat, lng, desc, photo_url: photo_url || arr[i].photo_url, address};
+        saveData(arr);
+        document.getElementById('report-id').value='';
+        document.getElementById('btn-cancel').classList.add('hidden');
+        setQuestionsDisabled(false);
+        document.getElementById('edit-lock-hint').classList.add('hidden');
+        showToast('Alterações salvas');
+      } else { // create — save questions + computed severity
+        const id=nextId();
+        const q = {
+          chuva: getRadio('q_chuva')==='sim',
+          transito: getRadio('q_transito')==='sim',
+          invasao: getRadio('q_invasao')==='sim',
+          risco: getRadio('q_risco')==='sim',
+        };
+        const severity = computeSeverity();
+        arr.push({id, created_at:new Date().toISOString(), lat, lng, severity, desc, photo_url, address, q});
+        saveData(arr);
+        showToast('Ocorrência salva!');
+      }
+      e.target.reset();
+      setQuestionsFromSeverity('baixo');
+      setQuestionsDisabled(false);
+      document.getElementById('edit-lock-hint').classList.add('hidden');
+      loadMarkers();
+    });
+
+    document.getElementById('btn-cancel').addEventListener('click', ()=>{
+      document.getElementById('report-id').value='';
+      document.getElementById('form').reset();
+      setQuestionsFromSeverity('baixo');
+      setQuestionsDisabled(false);
+      document.getElementById('edit-lock-hint').classList.add('hidden');
+      document.getElementById('btn-cancel').classList.add('hidden');
+      showToast('Edição cancelada', '#f59e0b');
+    });
+
+    // GPS
+    document.getElementById('btn-gps').addEventListener('click', async ()=>{
+      if(!navigator.geolocation) return alert('GPS não disponível');
+      navigator.geolocation.getCurrentPosition(async p=>{
+        const lat=p.coords.latitude, lng=p.coords.longitude;
+        document.getElementById('lat').value=lat.toFixed(6); document.getElementById('lng').value=lng.toFixed(6);
+        document.getElementById('address').value='Buscando endereço...';
+        const addr = await reverseGeocode(lat, lng);
+        document.getElementById('address').value=addr || 'Endereço não encontrado';
+        map.setView([lat,lng],15); showToast('Localização obtida!');
+      },()=>alert('Não foi possível obter localização'));
+    });
+
+    // Reverse geocode for typed lat/lng
+    document.getElementById('btn-revgeo').addEventListener('click', async ()=>{
+      const lat=parseFloat(document.getElementById('lat').value), lng=parseFloat(document.getElementById('lng').value);
+      if(Number.isNaN(lat)||Number.isNaN(lng)) return showToast('Lat/Lng inválidos','#ef4444');
+      document.getElementById('address').value='Buscando endereço...';
+      const addr=await reverseGeocode(lat, lng);
+      document.getElementById('address').value=addr || 'Endereço não encontrado';
+    });
+
+    // Export/Import
+    document.getElementById('btn-export').addEventListener('click', ()=>{
+      const data=JSON.stringify(getData(), null, 2);
+      const blob=new Blob([data],{type:'application/json'});
+      const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='alagamentos-dados.json'; a.click();
+    });
+    document.getElementById('import-file').addEventListener('change', (e)=>{
+      const file=e.target.files[0]; if(!file) return;
+      const fr=new FileReader(); fr.onload=()=>{
+        try{
+          const arr=JSON.parse(fr.result);
+          if(Array.isArray(arr)){
+            // Backfill: if old entries without q exist, keep them (questionário não disponível)
+            saveData(arr);
+            loadMarkers();
+            showToast('Dados importados');
+          } else {
+            showToast('JSON inválido','#ef4444');
+          }
+        } catch{
+          showToast('Falha ao importar','#ef4444');
+        }
+      };
+      fr.readAsText(file);
+    });
+
+    // Add sample
+    document.getElementById('btn-add-sample').addEventListener('click', async ()=>{
+      const arr=getData(); const id=nextId();
+      const lat=-23.55052, lng=-46.63331;
+      const addr = await reverseGeocode(lat,lng);
+      const q = { chuva:true, transito:true, invasao:false, risco:false };
+      arr.push({id, created_at:new Date().toISOString(), lat, lng, severity:'medio', desc:'Ponto de alagamento próximo ao centro.', photo_url:null, address: addr, q});
+      saveData(arr); loadMarkers(); showToast('Exemplo adicionado');
+    });
+
+    // Clear all
+    document.getElementById('btn-clear').addEventListener('click', ()=>{
+      if(!confirm('Tem certeza que deseja apagar TODOS os dados salvos no navegador?')) return;
+      localStorage.removeItem(KEY); loadMarkers(); showToast('Dados limpos', '#f59e0b');
+    });
+
+    // Utilities
+    function toDataURL(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+
+    // Init
+    window.onload=()=>{ initMap(); setQuestionsFromSeverity('baixo'); };
+  </script>
+</body>
+</html>
